@@ -18,7 +18,7 @@ import pandas as pd
 import torch
 from accelerate import Accelerator
 from accelerate.state import AcceleratorState
-from accelerate.utils import gather_object, is_wandb_available
+from accelerate.utils import gather_object
 from transformers import (
     GenerationConfig,
     PreTrainedModel,
@@ -28,6 +28,7 @@ from transformers import (
     TrainerControl,
     TrainerState,
     TrainingArguments,
+    is_wandb_available,
 )
 from transformers.trainer_utils import has_length
 from transformers.utils import is_rich_available
@@ -68,24 +69,36 @@ def _generate_completions(
     accelerator: Accelerator,
     generation_config: GenerationConfig | None,
     batch_size: int = 1,
+    gradient_checkpointing_kwargs: dict | None = None,
 ) -> list[str]:
     """
     Generates completions for a list of pre-formatted prompts from the given model.
 
     Args:
-        prompts (list[str]): A list of input prompts for which completions are to be generated.
-        model (PreTrainedModel): The pre-trained model to be used for generation.
-        tokenizer (PreTrainedTokenizerBase): The tokenizer to be used for encoding and decoding.
-        accelerator (Accelerator): The accelerator to be used for model execution.
-        generation_config (GenerationConfig): Configuration for text generation.
-        batch_size (int, *optional*): The number of prompts to process in each batch. Default is 1.
+        prompts (`list[str]`):
+            A list of input prompts for which completions are to be generated.
+        model ([`~transformers.PreTrainedModel`]):
+            The pre-trained model to be used for generation.
+        tokenizer ([`~transformers.PreTrainedTokenizerBase`]):
+            The tokenizer to be used for encoding and decoding.
+        accelerator ([`~accelerate.Accelerator`]):
+            The accelerator to be used for model execution.
+        generation_config ([`~transformers.GenerationConfig`]):
+            Configuration for text generation.
+        batch_size (`int`, *optional*, defaults to `1`):
+            The number of prompts to process in each batch.
+        gradient_checkpointing_kwargs (`dict`, *optional*):
+            Additional kwargs for gradient checkpointing enabling.
 
     Returns:
-        list[str]: A list of generated text completions corresponding to the input prompts.
+        `list[str]`:
+            A list of generated text completions corresponding to the input prompts.
     """
     completions = []
     # TODO: Override model.generation_config with generation_kwargs
-    with unwrap_model_for_generation(model, accelerator) as unwrapped_model:
+    with unwrap_model_for_generation(
+        model, accelerator, gradient_checkpointing_kwargs=gradient_checkpointing_kwargs
+    ) as unwrapped_model:
         for idx in range(0, len(prompts), batch_size):
             batch = prompts[idx : idx + batch_size]
             tokenized_batch = tokenizer(batch, return_tensors="pt", padding=True, truncation=True).to(model.device)
@@ -144,12 +157,12 @@ class SyncRefModelCallback(TrainerCallback):
 
 class RichProgressCallback(TrainerCallback):
     """
-    A [`TrainerCallback`] that displays the progress of training or evaluation using Rich.
+    A [`~transformers.TrainerCallback`] that displays the progress of training or evaluation using Rich.
     """
 
     def __init__(self):
         if not is_rich_available():
-            raise ImportError("RichProgressCallback requires the `rich` extra. To install, run `pip install rich`.")
+            raise ImportError("`RichProgressCallback` requires the `rich` extra. To install, run `pip install rich`.")
 
         self.training_bar = None
         self.evaluation_bar = None
@@ -291,7 +304,7 @@ class LogCompletionsCallback(TrainerCallback):
         self._last_logged_step = -1
 
         if self.trainer.eval_dataset is None:
-            raise ValueError("Trainer must have an evaluation dataset to use the LogCompletionsCallback.")
+            raise ValueError("`Trainer` must have an evaluation dataset to use the `LogCompletionsCallback`.")
         else:
             self.eval_dataset = self.trainer.eval_dataset
 
@@ -321,6 +334,7 @@ class LogCompletionsCallback(TrainerCallback):
                 accelerator=accelerator,
                 generation_config=self.generation_config,
                 batch_size=args.per_device_eval_batch_size,
+                gradient_checkpointing_kwargs=args.gradient_checkpointing_kwargs,
             )
             completions = gather_object(completions)
             prompts = gather_object(prompts)
@@ -400,9 +414,9 @@ class WeaveCallback(TrainerCallback):
             have signature: `scorer(prompt: str, completion: str) -> float | int`
         generation_config ([`~transformers.GenerationConfig`], *optional*):
             Generation config to use for generating completions.
-        num_prompts (`int` or `None`, *optional*):
-            Number of prompts to generate completions for. If not provided, defaults to the number of examples in the
-            evaluation dataset.
+        num_prompts (`int`, *optional*):
+            The number of prompts to generate completions for. If not provided, defaults to the number of examples in
+            the evaluation dataset.
         dataset_name (`str`, *optional*, defaults to `"eval_dataset"`):
             Name for the dataset metadata in Weave.
         model_name (`str`, *optional*):
@@ -427,10 +441,9 @@ class WeaveCallback(TrainerCallback):
         self.model_name = model_name
         self._last_logged_step = -1
         self._weave_initialized = False
-        self._eval_logger = None
 
         if self.trainer.eval_dataset is None:
-            raise ValueError("Trainer must have an evaluation dataset to use the WeaveCallback.")
+            raise ValueError("`Trainer` must have an evaluation dataset to use the `WeaveCallback`.")
         else:
             self.eval_dataset = self.trainer.eval_dataset
 
@@ -441,7 +454,7 @@ class WeaveCallback(TrainerCallback):
         """Initialize Weave and EvaluationLogger if not already initialized."""
         if not self._weave_initialized:
             if not is_weave_available():
-                logger.warning("Weave is not available. Please install weave to enable logging: `pip install weave`")
+                logger.warning("Weave is not available. Please install weave to enable logging: `pip install weave`.")
                 return
 
             if wc := weave_client_context.get_weave_client():
@@ -455,9 +468,9 @@ class WeaveCallback(TrainerCallback):
 
                     if self.project_name is None:
                         raise ValueError(
-                            "No existing Weave client found and no project_name provided. "
+                            "No existing Weave client found and no `project_name` provided. "
                             "Please either initialize weave with `weave.init('project-name')`, "
-                            "provide a project_name to the `WeaveTraceCallback`, "
+                            "provide a `project_name` to the `WeaveTraceCallback`, "
                             "or ensure an active wandb run exists."
                         )
 
@@ -505,6 +518,7 @@ class WeaveCallback(TrainerCallback):
                 accelerator=accelerator,
                 generation_config=self.generation_config,
                 batch_size=args.per_device_eval_batch_size,
+                gradient_checkpointing_kwargs=args.gradient_checkpointing_kwargs,
             )
 
             all_prompts = gather_object(prompts)
@@ -541,7 +555,7 @@ class WeaveCallback(TrainerCallback):
                                 total_score_values[scorer_name].append(score)
 
                             except Exception as scorer_e:
-                                logger.warning(f"Failed to apply scorer '{scorer_name}': {scorer_e}")
+                                logger.warning(f"Failed to apply scorer `'{scorer_name}'`: {scorer_e}")
 
                     pred_logger.finish()
                     successful_predictions += 1
@@ -613,7 +627,7 @@ class BEMACallback(TrainerCallback):
         ema_power (`float`, *optional*, defaults to `0.5`):
             Power for the EMA decay factor. Denoted  \\( \kappa \\) in the paper. To disable EMA, set this to `0.0`.
         bias_power (`float`, *optional*, defaults to `0.2`):
-            Power for the BEMA scaling factor. Denoted  \\( \eta \\) in the paper. A large value (e.g.
+            Power for the BEMA scaling factor. Denoted  \\( \eta \\) in the paper. A large value (e.g.,
             `8.0`) makes  \\( \alpha_t \\) decay to `0`, approximating disabled bias-correction; `0.0`
             instead pins  \\( \alpha_t \\) at `1` for every step (maximum, undecayed correction).
         lag (`int`, *optional*, defaults to `10`):
@@ -626,7 +640,7 @@ class BEMACallback(TrainerCallback):
         min_ema_multiplier (`float`, *optional*, defaults to `0.0`):
             Minimum value for the EMA decay factor.
         device (`str`, *optional*, defaults to `"cpu"`):
-            Device to use for the BEMA buffers, e.g. `"cpu"` or `"cuda"`. Note that in most cases, this device SHOULD
+            Device to use for the BEMA buffers, e.g., `"cpu"` or `"cuda"`. Note that in most cases, this device SHOULD
             BE DIFFERENT from the device used for training in order to avoid OOM.
 
     Example:
@@ -724,9 +738,10 @@ class BEMACallback(TrainerCallback):
         alpha = self._bema_alpha(step)
 
         # Compute EMA + BEMA in-place and write directly to running_model
-        for thetat, theta0, ema, run_param in zip(
-            self.thetat_params, self.theta0_params, self.ema_params, self.running_model.parameters(), strict=True
+        for name, thetat, theta0, ema in zip(
+            self.param_names, self.thetat_params, self.theta0_params, self.ema_params, strict=True
         ):
+            run_param = self.running_model.get_parameter(name)
             thetat = thetat.detach().to(self.device)
             ema.mul_(1 - beta).add_(thetat, alpha=beta)  # EMA update: ema = (1 - beta) * ema + beta * θₜ
             run_param.copy_(ema + alpha * (thetat - theta0))  # BEMA update: run_param = ema + alpha * (θₜ - θ₀)

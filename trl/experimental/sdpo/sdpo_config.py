@@ -23,7 +23,7 @@ from ...trainer.base_config import _BaseConfig
 @dataclass
 class SDPOConfig(_BaseConfig):
     r"""
-    Configuration class for the [`SDPOTrainer`].
+    Configuration class for the [`experimental.sdpo.SDPOTrainer`].
 
     Parameters:
         > Parameters that control the online policy objective
@@ -118,7 +118,8 @@ class SDPOConfig(_BaseConfig):
 
         model_init_kwargs (`dict[str, Any]`, *optional*):
             Keyword arguments for `transformers.AutoModelForCausalLM.from_pretrained`, used when the `model` argument
-            of the `SDPOTrainer` is provided as a string.
+            of the `SDPOTrainer` is provided as a string, and to load the teacher model and the reward models given as
+            strings (without `revision`). The `revision` value is also used when loading the processing class.
         trust_remote_code (`bool`, *optional*, defaults to `False`):
             Whether to allow loading models and tokenizers that ship custom Python code from the Hub. Forwarded to
             [`~transformers.AutoModelForCausalLM.from_pretrained`] and [`~transformers.AutoProcessor.from_pretrained`].
@@ -140,8 +141,7 @@ class SDPOConfig(_BaseConfig):
         > Parameters that control generation
 
         num_generations (`int`, *optional*, defaults to `8`):
-            Number of generations to sample. The effective batch size (num_processes * per_device_batch_size *
-            gradient_accumulation_steps) must be evenly divisible by this value.
+            Number of generations to sample. `generation_batch_size` must be divisible by this value.
         num_generations_eval (`int`, *optional*):
             Number of generations to sample during evaluation. This allows using fewer generations during evaluation to
             save computation. If `None`, uses the value of `num_generations`.
@@ -191,9 +191,9 @@ class SDPOConfig(_BaseConfig):
         vllm_mode (`str`, *optional*, defaults to `"colocate"`):
             Mode to use for vLLM integration when `use_vllm` is set to `True`. Must be one of `'server'` or
             `'colocate'`. `'server'`: The trainer will send generation requests to a separate vLLM server. Make sure a
-            TRL vLLM server is running (start with `trl vllm-serve`). `'colocate'`: vLLM will run in the same process
-            and share the training GPUs. This avoids the need for a separate server but may cause resource contention
-            with training.
+            vLLM server is running (start with `vllm serve`). `'colocate'`: vLLM will run in the same process and share
+            the training GPUs. This avoids the need for a separate server but may cause resource contention with
+            training.
         vllm_model_impl (`str`, *optional*, defaults to `"vllm"`):
             Model implementation to use for vLLM. Must be one of `transformers` or `vllm`. `transformers`: Use the
             `transformers` backend for model implementation. `vllm`: Use the `vllm` library for model implementation.
@@ -257,7 +257,9 @@ class SDPOConfig(_BaseConfig):
     model_init_kwargs: dict[str, Any] | None = field(
         default=None,
         metadata={
-            "help": "Keyword arguments for `transformers.AutoModelForCausalLM.from_pretrained`, used when the `model` argument of the `SDPOTrainer` is provided as a string."
+            "help": "Keyword arguments for `transformers.AutoModelForCausalLM.from_pretrained`, used when the `model` "
+            "argument of the `SDPOTrainer` is provided as a string. The `revision` value is also used when loading "
+            "the processing class."
         },
     )
     trust_remote_code: bool = field(
@@ -286,9 +288,7 @@ class SDPOConfig(_BaseConfig):
     )
     num_generations: int = field(
         default=8,
-        metadata={
-            "help": "Number of generations to sample. The effective batch size (num_processes * per_device_batch_size * gradient_accumulation_steps) must be evenly divisible by this value."
-        },
+        metadata={"help": "Number of generations to sample. `generation_batch_size` must be divisible by this value."},
     )
     num_generations_eval: int | None = field(
         default=None,
@@ -383,7 +383,7 @@ class SDPOConfig(_BaseConfig):
     vllm_mode: str = field(
         default="colocate",
         metadata={
-            "help": "Mode to use for vLLM integration when `use_vllm` is set to `True`. Must be one of `'server'` or `'colocate'`. `'server'`: The trainer will send generation requests to a separate vLLM server. Make sure a TRL vLLM server is running (start with `trl vllm-serve`). `'colocate'`: vLLM will run in the same process and share the training GPUs. This avoids the need for a separate server but may cause resource contention with training."
+            "help": "Mode to use for vLLM integration when `use_vllm` is set to `True`. Must be one of `'server'` or `'colocate'`. `'server'`: The trainer will send generation requests to a separate vLLM server. Make sure a vLLM server is running (start with `vllm serve`). `'colocate'`: vLLM will run in the same process and share the training GPUs. This avoids the need for a separate server but may cause resource contention with training."
         },
     )
     vllm_model_impl: str = field(
@@ -490,7 +490,7 @@ class SDPOConfig(_BaseConfig):
             "help": "Weights for each reward function. Must match the number of reward functions. If `None`, all rewards are weighted equally with weight `1.0`."
         },
     )
-    scale_rewards: str | bool = field(
+    scale_rewards: str = field(
         default="group",
         metadata={
             "help": "Specifies the scaling strategy for rewards. Supported values are: `True` or `'group'` (default): rewards are scaled by the standard deviation within each group, ensuring unit variance within a group. `'batch'`: rewards are scaled by the standard deviation across the entire batch, as recommended in the PPO Lite paper. `False` or `'none'`: no scaling is applied. The Dr. GRPO paper recommends not scaling rewards, as scaling by the standard deviation introduces a question-level difficulty bias."
@@ -617,17 +617,19 @@ class SDPOConfig(_BaseConfig):
             global_batch_size = self.per_device_train_batch_size * num_processes
             if self.generation_batch_size % global_batch_size != 0:
                 raise ValueError(
-                    f"generation_batch_size ({self.generation_batch_size}) must be divisible by the global batch size ({global_batch_size})."
+                    f"`generation_batch_size` ({self.generation_batch_size}) must be divisible by the global batch "
+                    f"size ({global_batch_size})."
                 )
             self.steps_per_generation = self.generation_batch_size // global_batch_size
         elif self.generation_batch_size is None and self.steps_per_generation is not None:
             self.generation_batch_size = self.per_device_train_batch_size * num_processes * self.steps_per_generation
         else:
-            raise ValueError("'generation_batch_size' and 'steps_per_generation' can not both be configured")
+            raise ValueError("`generation_batch_size` and `steps_per_generation` can not both be configured")
 
         if self.generation_batch_size % self.num_generations != 0:
             raise ValueError(
-                f"generation_batch_size ({self.generation_batch_size}) must be divisible by num_generations ({self.num_generations})."
+                f"`generation_batch_size` ({self.generation_batch_size}) must be divisible by `num_generations` "
+                f"({self.num_generations})."
             )
 
         if self.do_eval and self.eval_strategy != "no":

@@ -39,26 +39,12 @@ trainer.train()
 Execute the script using the following command:
 
 ```bash
-accelerate launch train_cpo.py
+torchrun --nproc_per_node 8 train_cpo.py
 ```
 
 ## Expected dataset type
 
 CPO requires a [preference dataset](dataset_formats#preference). The [`experimental.cpo.CPOTrainer`] supports both [conversational](dataset_formats#conversational) and [standard](dataset_formats#standard) dataset formats. When provided with a conversational dataset, the trainer will automatically apply the chat template to the dataset.
-
-## Example script
-
-We provide an example script to train a model using the CPO method. The script is available in [`examples/scripts/cpo.py`](https://github.com/huggingface/trl/blob/main/examples/scripts/cpo.py)
-
-To test the CPO script with the [Qwen2 0.5B model](https://huggingface.co/Qwen/Qwen2-0.5B-Instruct) on the [UltraFeedback dataset](https://huggingface.co/datasets/trl-lib/ultrafeedback_binarized), run the following command:
-
-```bash
-accelerate launch examples/scripts/cpo.py \
-    --model_name_or_path Qwen/Qwen2-0.5B-Instruct \
-    --dataset_name trl-lib/ultrafeedback_binarized \
-    --num_train_epochs 1 \
-    --output_dir Qwen2-0.5B-CPO
-```
 
 ## Logged metrics
 
@@ -68,6 +54,10 @@ While training and evaluating, we record the following metrics:
 * `rewards/rejected`: the mean log probabilities of the policy model for the rejected responses scaled by beta
 * `rewards/accuracies`: mean of how often the chosen rewards are > than the corresponding rejected rewards
 * `rewards/margins`: the mean difference between the chosen and corresponding rejected rewards
+* `logps/chosen`: the mean log probabilities of the policy model for the chosen responses, summed over the response tokens (averaged over them with `loss_type="ipo"` or `loss_type="simpo"`)
+* `logps/rejected`: the same for the rejected responses
+* `logits/chosen`: the mean logits of the policy model over the chosen sequences, prompt and padding included
+* `logits/rejected`: the same for the rejected sequences
 * `nll_loss`: the mean negative log likelihood loss of the policy model for the chosen responses
 
 ## CPO variants
@@ -106,7 +96,7 @@ The CPO algorithm supports several loss functions. The loss function can be set 
 | `"simpo"` | The [SimPO](https://huggingface.co/papers/2405.14734) method is also implemented in the [`experimental.cpo.CPOTrainer`]. SimPO is an alternative loss that adds a reward margin, allows for length normalization, and does not use BC regularization. To use this loss, simply set `loss_type="simpo"` and `cpo_alpha=0.0` in the [`experimental.cpo.CPOConfig`] and `simpo_gamma` to a recommended value. |
 | `"alphapo"` | The [AlphaPO](https://huggingface.co/papers/2501.03884) method is also implemented in the [`experimental.cpo.CPOTrainer`]. This is syntactic sugar that automatically sets `loss_type="simpo"` and `cpo_alpha=0.0`. AlphaPO applies a transformation to the reward function shape in the context of SimPO loss when the `alpha` parameter is non-zero. |
 
-### For Mixture of Experts Models: Enabling the auxiliary loss
+### For mixture of experts models: Enabling the auxiliary loss
 
 MOEs are the most efficient if the load is about equally distributed between experts.  
 To ensure that we train MOEs similarly during preference-tuning, it is beneficial to add the auxiliary loss from the load balancer to the final loss.
